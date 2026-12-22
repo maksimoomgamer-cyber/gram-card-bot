@@ -343,4 +343,256 @@ async def cmd_price(m: types.Message):
 
 
 @dp.message(Command("gift_user"))
-async def cmd_gift
+async def cmd_gift_user(m: types.Message):
+    if not is_admin(m.from_user.id):
+        return
+    parts = (m.text or "").split(maxsplit=1)
+    if len(parts) < 2:
+        await m.answer("Использование: <code>/gift_user @ник</code>")
+        return
+    uname = parts[1].strip().lstrip("@")
+    if len(uname) < 4 or " " in uname:
+        await m.answer("⚠️ Некорректный юзернейм.")
+        return
+    set_setting("owner_username", uname)
+    await m.answer(f"✅ Получатель подарков обновлён: <b>@{uname}</b>")
+
+
+@dp.message(Command("broadcast"))
+async def cmd_broadcast(m: types.Message):
+    if not is_admin(m.from_user.id):
+        return
+    parts = (m.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip():
+        await m.answer("Использование: <code>/broadcast текст сообщения</code>")
+        return
+    text = parts[1].strip()
+    rows = db.execute("SELECT user_id FROM users WHERE banned = 0").fetchall()
+    sent = 0
+    failed = 0
+    for r in rows:
+        try:
+            await bot.send_message(r["user_id"], f"📢 <b>Объявление</b>\n\n{text}")
+            sent += 1
+        except Exception:
+            failed += 1
+    await m.answer(f"Рассылка завершена: доставлено <b>{sent}</b>, ошибок <b>{failed}</b>.")
+
+
+@dp.message(Command("ban"))
+async def cmd_ban(m: types.Message):
+    if not is_admin(m.from_user.id):
+        return
+    parts = (m.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        await m.answer("Использование: <code>/ban 123456789</code>")
+        return
+    uid = int(parts[1].strip())
+    set_banned(uid, 1)
+    await m.answer(f"🚫 Пользователь <code>{uid}</code> заблокирован.")
+
+
+@dp.message(Command("unban"))
+async def cmd_unban(m: types.Message):
+    if not is_admin(m.from_user.id):
+        return
+    parts = (m.text or "").split(maxsplit=1)
+    if len(parts) < 2 or not parts[1].strip().isdigit():
+        await m.answer("Использование: <code>/unban 123456789</code>")
+        return
+    uid = int(parts[1].strip())
+    set_banned(uid, 0)
+    await m.answer(f"✅ Пользователь <code>{uid}</code> разблокирован.")
+
+
+@dp.callback_query(F.data == "back_main")
+async def back_main(c: types.CallbackQuery, state: FSMContext):
+    if is_banned(c.from_user.id):
+        await c.answer()
+        return
+    await state.clear()
+    await c.message.edit_text("<b>💎 GRAM CARD ACTIVATOR — главное меню</b>", reply_markup=main_kb())
+
+
+@dp.callback_query(F.data == "faq")
+async def faq(c: types.CallbackQuery):
+    if is_banned(c.from_user.id):
+        await c.answer()
+        return
+    price = get_stars_price()
+    owner = get_owner_username()
+    await c.message.edit_text(
+        "<b>📖 Как проходит активация карты GRAM:</b>\n\n"
+        "1️⃣ Убедись, что у получателя в настройках Telegram установлен <b>@username</b>.\n"
+        "2️⃣ Выбери <b>«Активировать себе»</b> или <b>«Подарить другу»</b>.\n"
+        f"3️⃣ Перейди в профиль @{owner} и отправь любой подарок за <b>{price} ⭐️</b> (например, 🌹 или 🎂).\n"
+        "4️⃣ Нажми <b>«Я отправил подарок»</b> — оператор переведёт <b>0.1 GRAM</b> и карта активируется! 💳",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text="« Назад", callback_data="back_main")]]),
+    )
+
+
+async def show_gift_instructions(message_or_call, target_uname: str, is_edit: bool = False):
+    price = get_stars_price()
+    owner = get_owner_username()
+    text = (
+        f"<b>🎁 Оплата подарком ({price} ⭐️)</b>\n\n"
+        f"• Получатель активации: <b>@{target_uname}</b>\n"
+        f"• Сумма к получению: <b>0.1 GRAM</b>\n\n"
+        "<b>Как оплатить за 10 секунд:</b>\n"
+        f"1️⃣ Нажми первую кнопку ниже, чтобы перейти к <b>@{owner}</b>.\n"
+        f"2️⃣ Открой профиль -> нажми <b>«Отправить подарок»</b> и выбери любой подарок за <b>{price} ⭐️</b>.\n"
+        "3️⃣ Вернись сюда и нажми <b>«✅ Я отправил подарок»</b>."
+    )
+    if is_edit:
+        await message_or_call.message.edit_text(text, reply_markup=gift_pay_kb(target_uname))
+    else:
+        await message_or_call.answer(text, reply_markup=gift_pay_kb(target_uname))
+
+
+@dp.callback_query(F.data == "buy_self")
+async def buy_self(c: types.CallbackQuery):
+    if is_banned(c.from_user.id):
+        await c.answer()
+        return
+    uname = c.from_user.username
+    if not uname:
+        await c.answer("⚠️ Сначала установи @username в настройках Telegram!", show_alert=True)
+        return
+    await show_gift_instructions(c, uname, is_edit=True)
+
+
+@dp.callback_query(F.data == "buy_friend")
+async def buy_friend(c: types.CallbackQuery, state: FSMContext):
+    if is_banned(c.from_user.id):
+        await c.answer()
+        return
+    await state.set_state(OrderState.choosing_friend)
+    await c.message.delete()
+    await c.message.answer(
+        "<b>🎁 Активация карты другу</b>\n\n"
+        "Выбери друга из списка контактов или введи его <b>@username</b> вручную 👇",
+        reply_markup=friend_kb(),
+    )
+
+
+@dp.message(F.text == "❌ Отмена")
+async def cancel_btn(m: types.Message, state: FSMContext):
+    await state.clear()
+    await m.answer("Действие отменено.", reply_markup=ReplyKeyboardRemove())
+    await cmd_start(m, state)
+
+
+@dp.message(OrderState.choosing_friend, F.users_shared)
+async def friend_shared(m: types.Message, state: FSMContext):
+    u = next(iter(m.users_shared.users))
+    if not u.username:
+        await m.answer(
+            "⚠️ У выбранного пользователя не установлен <b>@username</b> — без него отправить 0.1 GRAM не получится.\n"
+            "Попроси друга поставить юзернейм или выбери другого:",
+            reply_markup=friend_kb(),
+        )
+        return
+    await state.clear()
+    await m.answer(f"👤 Получатель выбран: <b>@{u.username}</b>", reply_markup=ReplyKeyboardRemove())
+    await show_gift_instructions(m, u.username, is_edit=False)
+
+
+@dp.message(OrderState.choosing_friend, F.text == "⌨️ Ввести @username вручную")
+async def ask_manual_uname(m: types.Message, state: FSMContext):
+    await state.set_state(OrderState.entering_username)
+    await m.answer("Введи <b>@username</b> получателя (например, <code>@durov</code>):", reply_markup=ReplyKeyboardRemove())
+
+
+@dp.message(OrderState.entering_username)
+async def proc_manual_uname(m: types.Message, state: FSMContext):
+    uname = m.text.strip().lstrip("@")
+    if len(uname) < 4 or " " in uname:
+        await m.answer("⚠️ Некорректный юзернейм. Введи правильный <b>@username</b> (минимум 4 символа, без пробелов):")
+        return
+    await state.clear()
+    await show_gift_instructions(m, uname, is_edit=False)
+
+
+@dp.callback_query(F.data.startswith("sent_gift:"))
+async def user_sent_gift(c: types.CallbackQuery):
+    if is_banned(c.from_user.id):
+        await c.answer()
+        return
+    target_uname = c.data.partition(":")[2]
+    buyer_id = c.from_user.id
+    buyer_uname = f"@{c.from_user.username}" if c.from_user.username else f"{c.from_user.first_name} (ID {buyer_id})"
+    upsert_user(buyer_id, c.from_user.username)
+
+    price = get_stars_price()
+    order_id = create_order(buyer_id, buyer_uname, target_uname, price)
+
+    await c.message.edit_text(
+        f"🕒 <b>Заявка #{order_id} отправлена оператору!</b>\n\n"
+        f"Проверяем поступление подарка за <b>{price} ⭐️</b> от {buyer_uname} и отправляем <b>0.1 GRAM</b> на <b>@{target_uname}</b>.\n"
+        "Обычно это занимает 1–5 минут — бот сразу пришлёт тебе уведомление!"
+    )
+
+    await bot.send_message(
+        chat_id=ADMIN_ID,
+        text=(
+            f"🔔 <b>НОВАЯ ЗАЯВКА #{order_id} (ОПЛАТА ПОДАРКОМ {price} ⭐️)</b>\n\n"
+            f"🎁 Кто должен был кинуть подарок: {buyer_uname} (<code>{buyer_id}</code>)\n"
+            f"👉 Кому скинуть 0.1 GRAM: <code>@{target_uname}</code>\n\n"
+            "<i>Проверь входящий подарок в профиле, закинь 0.1 GRAM в Настройки -> Деньги -> Отправить и нажми кнопку ниже 👇</i>"
+        ),
+        reply_markup=admin_order_kb(order_id),
+    )
+
+
+@dp.callback_query(F.data.startswith("ok:"))
+async def cb_ok(c: types.CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("Нет доступа", show_alert=True)
+        return
+    order_id = c.data.partition(":")[2]
+    row = set_order_status(order_id, "approved")
+    if not row:
+        await c.answer("Заявка не найдена", show_alert=True)
+        return
+    await c.message.edit_text(c.message.text + f"\n\n✅ <b>ВЫПОЛНЕНО (#{order_id}). Покупатель уведомлён.</b>")
+    try:
+        await bot.send_message(
+            row["buyer_id"],
+            "🎉 <b>Карта активирована!</b>\nПеревод <b>0.1 GRAM</b> отправлен. Зайди в <b>Настройки -> Деньги</b> и проверь карту 💳",
+        )
+    except Exception:
+        pass
+    await c.answer("Уведомление отправлено!")
+
+
+@dp.callback_query(F.data.startswith("no:"))
+async def cb_no(c: types.CallbackQuery):
+    if not is_admin(c.from_user.id):
+        await c.answer("Нет доступа", show_alert=True)
+        return
+    order_id = c.data.partition(":")[2]
+    row = set_order_status(order_id, "rejected")
+    if not row:
+        await c.answer("Заявка не найдена", show_alert=True)
+        return
+    price = row["price"]
+    owner = get_owner_username()
+    await c.message.edit_text(c.message.text + f"\n\n❌ <b>ОТКЛОНЕНО (#{order_id}, подарок не найден).</b>")
+    try:
+        await bot.send_message(
+            row["buyer_id"],
+            f"❌ <b>Подарок за {price} ⭐️ не поступил на @{owner}.</b>\nПроверь отправку и оформи заявку заново.",
+            reply_markup=main_kb(),
+        )
+    except Exception:
+        pass
+    await c.answer("Отклонено")
+
+
+async def main():
+    print("🚀 Бот активации карт успешно запущен!")
+    await dp.start_polling(bot)
+
+
+if __name__ == "__main__":
+    asyncio.run(main())
